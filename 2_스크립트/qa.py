@@ -84,6 +84,13 @@ def boseyo_violations(line):
     return out
 
 _BWAYO_MAIN_VERBS = {"손해", "피해", "이익", "이득", "덕", "재미", "득", "효과", "덕분"}
+# 조사가 생략된 목적어도 본용언 '보다'와 띄어 쓴다. 열린 모음만으로
+# 연결형 여부를 확정할 수 없으므로 흔한 명사 오탐을 별도로 제외한다.
+_BWAYO_BARE_OBJECTS = frozenset({
+    "영화", "드라마", "만화", "동화",
+    "문자", "숫자", "글자", "안내서", "교과서", "보고서", "순서", "결과",
+    "시세", "운세", "날씨", "문제", "과제",
+})
 # '나'로 끝나는 연결형 동사(떠나 봐요 등)는 추측 어미 '-나 봐요'가 아니므로 예외에서 뺀다.
 _NA_STEMS = ("떠나", "일어나", "벗어나", "나타나", "지나", "태어나", "살아나", "빠져나")
 def _bwayo_exception(tok):
@@ -104,8 +111,10 @@ def bwayo_violations(line):
         before = line[:i]
         if before.endswith(" "):
             toks = before.split()
-            if toks and not _bwayo_exception(toks[-1]) and _is_conn(toks[-1][-1]) and len(toks[-1]) <= 3:
-                out.append(f"'{toks[-1]} 봐요' → 붙여쓰기 '{toks[-1]}봐요'")
+            tok = toks[-1] if toks else ""
+            if (tok and tok not in _BWAYO_BARE_OBJECTS and not _bwayo_exception(tok)
+                    and _is_conn(tok[-1]) and len(tok) <= 3):
+                out.append(f"'{tok} 봐요' → 붙여쓰기 '{tok}봐요'")
         else:
             k, run = i - 1, ""
             while k >= 0 and "가" <= line[k] <= "힣":
