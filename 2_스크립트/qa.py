@@ -41,9 +41,10 @@ _QU = re.compile(rf"(?<![가-힣])({_QTY})\s+({_UNIT})(?=[을를이가은는에�
 def qty_unit_violations(line):
     return [m.group(0) for m in _QU.finditer(line)]
 
-# ---- house style: auxiliary '보세요' spacing by preceding-word length ----
+# ---- house style: auxiliary '보세요'/'봐요' spacing by preceding-word length ----
 # 앞말 2글자 이하 -> 붙임('먹어보세요'); 3글자 이상 -> 띔('건드려 보세요').
 # Only applies to auxiliary 보다 (앞말 = ~아/어/여 connective form, open syllable).
+# '봐요'는 3글자 이하 -> 붙임, 4글자 이상 -> 띔; 합쇼체(~니다)는 해요체로 통일.
 _CONN_MED = {0,1,3,4,5,6,9,10,14,15}   # ㅏㅐㅒㅓㅔㅕㅘㅙㅝㅞ
 def _is_conn(ch):
     if not ("가" <= ch <= "힣"): return False
@@ -82,6 +83,70 @@ def boseyo_violations(line):
                 out.append(f"'{run}보세요' → 띄어쓰기 '{run} 보세요'")
     return out
 
+# 본용언 '보다'와 쓰는 명사.
+_BWAYO_MAIN_VERBS = frozenset({"손해", "피해", "이익", "이득", "덕", "재미", "득", "효과", "덕분"})
+# 연결형의 끝음절과 겹치는 명사·부사, 조사처럼 쓰는 말(~을 통해 봐요)은 낱말 전체로 제외한다.
+_BWAYO_NOUN_EXCEPTIONS = frozenset({
+    "이해", "오해", "화해", "방해", "양해", "올해", "새해", "영어", "단어", "언어",
+    "참여", "기여", "급여", "배려", "염려", "격려", "고려", "우려",
+    "통해", "위해", "대해",
+    "지난해", "그해", "한해", "재해", "견해", "국어", "용어", "오히려", "도리어", "더불어", "여러", "일부러",
+})
+_BWAYO_CONNECTIVE_ENDINGS = frozenset("해돼아어여려러겨져쳐켜혀텨뎌셔펴껴워줘둬눠꿔춰뤄")
+# '서·가·와·사·자·내' 등은 여러 품사에 쓰이므로 자주 쓰는 연결형 전체를 대조한다.
+_BWAYO_CONNECTIVES = frozenset({
+    "서", "나서", "다가서", "일어서", "물러서", "가", "나가", "다가가", "찾아가", "돌아가", "들어가",
+    "따라가", "올라가", "내려가", "넘어가", "걸어가", "나아가",
+    "와", "도와", "돌아와", "찾아와", "들어와", "다가와", "사", "자", "내", "보내", "꺼내",
+    "따라", "골라", "올라", "써",
+    "다녀와", "가져와", "지나가", "이겨내", "해내", "바라", "깨", "캐",
+})
+# '나'로 끝나는 동사는 어간 전체가 일치해야 연결형이다(만나 봐요 / 만나나 봐요).
+_NA_STEMS = frozenset({
+    "만나", "떠나", "일어나", "벗어나", "나타나", "지나", "태어나", "살아나", "빠져나",
+    "깨어나", "피어나", "달아나", "자라나", "물러나", "드러나", "끝나", "늘어나", "거듭나",
+    "솟아나", "돋아나", "되살아나",
+})
+def _bwayo_exception(tok):
+    if tok in _BWAYO_MAIN_VERBS:
+        return True
+    if tok[-1] == "나":
+        return tok not in _NA_STEMS
+    if len(tok) >= 2 and tok[-1] in "가까" and "가" <= tok[-2] <= "힣":
+        # 추측 'ㄴ가'(인가·은가) / 'ㄹ까'(할까): 앞 음절 받침 ㄴ(4) / ㄹ(8)
+        return (ord(tok[-2]) - 0xAC00) % 28 == (4 if tok[-1] == "가" else 8)
+    return False
+
+def bwayo_violations(line):
+    out = []
+    for m in re.finditer(r"봐요(?=[^가-힣]|$)", line):
+        i = m.start()
+        if i == 0: continue
+        before = line[:i]
+        if before.endswith(" "):
+            toks = before.split()
+            tok = toks[-1] if toks else ""
+            if not re.fullmatch(r"[가-힣]{1,3}", tok):
+                continue
+            if tok in _BWAYO_MAIN_VERBS or tok in _BWAYO_NOUN_EXCEPTIONS:
+                continue
+            if tok == "나서" and len(toks) >= 2 and toks[-2].endswith("고"):
+                continue  # '-고 나서'(한 뒤에)는 동사 '나서다'가 아니다
+            if tok[-1] in _BWAYO_CONNECTIVE_ENDINGS or tok in _BWAYO_CONNECTIVES or tok in _NA_STEMS:
+                out.append(f"'{tok} 봐요' → 붙여쓰기 '{tok}봐요'")
+        else:
+            k, run = i - 1, ""
+            while k >= 0 and "가" <= line[k] <= "힣":
+                run = line[k] + run; k -= 1
+            if run and not _bwayo_exception(run) and _is_conn(run[-1]) and len(run) >= 4:
+                out.append(f"'{run}봐요' → 띄어쓰기 '{run} 봐요'")
+    return out
+
+def formal_violations(line):
+    # 합쇼체 '~ㅂ니다/습니다': '니다' 앞 글자가 ㅂ받침(입·합·답·습…). '아니다' 같은 낱말은 제외.
+    return any((ord(m.group(1)) - 0xAC00) % 28 == 17
+               for m in re.finditer(r"([가-힣])니다(?![가-힣])", line))
+
 PATTERNS = [
     ("겠어요", r"겠어요$"), ("겠네요", r"겠네요$"),
     ("거예요", r"(거예요|거에요|꺼예요)$"),
@@ -114,8 +179,12 @@ def line_problems(z, line):
         problems.append(f"{z}: 수량+단위 띄어쓰기 '{v}' → 붙여쓰기 '{v.replace(' ','')}': {line}")
     for v in boseyo_violations(line):
         problems.append(f"{z}: 보세요 띄어쓰기 {v}: {line}")
+    for v in bwayo_violations(line):
+        problems.append(f"{z}: 봐요 띄어쓰기 {v}: {line}")
+    if formal_violations(line):
+        problems.append(f"{z}: 합쇼체(~니다) 금지, 해요체로: {line}")
     if ecls(line) == "는데요":
-        problems.append(f"{z}: ~데요 어미 금지(군요·네요·입니다 등으로 대체): {line}")
+        problems.append(f"{z}: ~데요 어미 금지(군요·네요·이에요 등으로 대체): {line}")
     for b, g in phrase_violations(line):
         problems.append(f"{z}: 어색한 표현 '{b}…' → '{g}…': {line}")
     if re.sub(r"[\s]+$", "", line).endswith("?"):
