@@ -83,14 +83,35 @@ def boseyo_violations(line):
                 out.append(f"'{run}보세요' → 띄어쓰기 '{run} 보세요'")
     return out
 
-_BWAYO_MAIN_VERBS = {"손해", "피해", "이익", "이득", "덕", "재미", "득", "효과", "덕분"}
-# '나'로 끝나는 연결형 동사(떠나 봐요 등)는 추측 어미 '-나 봐요'가 아니므로 예외에서 뺀다.
-_NA_STEMS = ("떠나", "일어나", "벗어나", "나타나", "지나", "태어나", "살아나", "빠져나")
+# 본용언 '보다'와 쓰는 명사.
+_BWAYO_MAIN_VERBS = frozenset({"손해", "피해", "이익", "이득", "덕", "재미", "득", "효과", "덕분"})
+# 연결형의 끝음절과 겹치는 명사·부사, 조사처럼 쓰는 말(~을 통해 봐요)은 낱말 전체로 제외한다.
+_BWAYO_NOUN_EXCEPTIONS = frozenset({
+    "이해", "오해", "화해", "방해", "양해", "올해", "새해", "영어", "단어", "언어",
+    "참여", "기여", "급여", "배려", "염려", "격려", "고려", "우려",
+    "통해", "위해", "대해",
+    "지난해", "그해", "한해", "재해", "견해", "국어", "용어", "오히려", "도리어", "더불어", "여러", "일부러",
+})
+_BWAYO_CONNECTIVE_ENDINGS = frozenset("해돼아어여려러겨져쳐켜혀텨뎌셔펴껴워줘둬눠꿔춰뤄")
+# '서·가·와·사·자·내' 등은 여러 품사에 쓰이므로 자주 쓰는 연결형 전체를 대조한다.
+_BWAYO_CONNECTIVES = frozenset({
+    "서", "나서", "다가서", "일어서", "물러서", "가", "나가", "다가가", "찾아가", "돌아가", "들어가",
+    "따라가", "올라가", "내려가", "넘어가", "걸어가", "나아가",
+    "와", "도와", "돌아와", "찾아와", "들어와", "다가와", "사", "자", "내", "보내", "꺼내",
+    "따라", "골라", "올라", "써",
+    "다녀와", "가져와", "지나가", "이겨내", "해내", "바라", "깨", "캐",
+})
+# '나'로 끝나는 동사는 어간 전체가 일치해야 연결형이다(만나 봐요 / 만나나 봐요).
+_NA_STEMS = frozenset({
+    "만나", "떠나", "일어나", "벗어나", "나타나", "지나", "태어나", "살아나", "빠져나",
+    "깨어나", "피어나", "달아나", "자라나", "물러나", "드러나", "끝나", "늘어나", "거듭나",
+    "솟아나", "돋아나", "되살아나",
+})
 def _bwayo_exception(tok):
     if tok in _BWAYO_MAIN_VERBS:
         return True
     if tok[-1] == "나":
-        return not tok.endswith(_NA_STEMS)
+        return tok not in _NA_STEMS
     if len(tok) >= 2 and tok[-1] in "가까" and "가" <= tok[-2] <= "힣":
         # 추측 'ㄴ가'(인가·은가) / 'ㄹ까'(할까): 앞 음절 받침 ㄴ(4) / ㄹ(8)
         return (ord(tok[-2]) - 0xAC00) % 28 == (4 if tok[-1] == "가" else 8)
@@ -104,8 +125,15 @@ def bwayo_violations(line):
         before = line[:i]
         if before.endswith(" "):
             toks = before.split()
-            if toks and not _bwayo_exception(toks[-1]) and _is_conn(toks[-1][-1]) and len(toks[-1]) <= 3:
-                out.append(f"'{toks[-1]} 봐요' → 붙여쓰기 '{toks[-1]}봐요'")
+            tok = toks[-1] if toks else ""
+            if not re.fullmatch(r"[가-힣]{1,3}", tok):
+                continue
+            if tok in _BWAYO_MAIN_VERBS or tok in _BWAYO_NOUN_EXCEPTIONS:
+                continue
+            if tok == "나서" and len(toks) >= 2 and toks[-2].endswith("고"):
+                continue  # '-고 나서'(한 뒤에)는 동사 '나서다'가 아니다
+            if tok[-1] in _BWAYO_CONNECTIVE_ENDINGS or tok in _BWAYO_CONNECTIVES or tok in _NA_STEMS:
+                out.append(f"'{tok} 봐요' → 붙여쓰기 '{tok}봐요'")
         else:
             k, run = i - 1, ""
             while k >= 0 and "가" <= line[k] <= "힣":

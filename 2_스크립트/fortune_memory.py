@@ -379,7 +379,7 @@ def placeholder(zodiac_index, slot, line):
     # qa.ecls uses only the final two characters for unknown endings.  A two-digit
     # hexadecimal id keeps every temporary line distinct, including within one zodiac.
     unique_id = zodiac_index * 12 + (slot - 1) * 2 + (line - 1)
-    return f"대체문장이없어검토가필요합니다{unique_id:02x}"
+    return f"대체 문장이 아직 없어요{unique_id:02x}"
 
 
 def qa_problems(summaries, available):
