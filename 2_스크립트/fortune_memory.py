@@ -7,9 +7,12 @@ Usage: ``py -X utf8 fortune_memory.py harvest`` or
 import argparse
 import ast
 import datetime as dt
+import errno
 import json
 import os
 import re
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from pptx import Presentation
@@ -195,10 +198,44 @@ def source_files():
             yield path
 
 
+class HarvestBusyError(RuntimeError):
+    """A different process is already rebuilding this memory."""
+
+
+@contextmanager
+def harvest_lock():
+    """Serialize the complete read–merge–write transaction for one memory path."""
+    path = MEMORY_PATH.with_suffix(MEMORY_PATH.suffix + ".lock")
+    # Keep the lock file itself: removing it permits two concurrent owners of different inodes.
+    with path.open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise HarvestBusyError("다른 운세 메모리 수집이 진행 중입니다. 종료 뒤 다시 시도하세요.") from exc
+        yield  # OS releases the lock when the handle closes, including on failure.
+
+
 def save_memory(memory):
-    tmp = MEMORY_PATH.with_name(MEMORY_PATH.name + ".tmp")
-    tmp.write_text(json.dumps(memory, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, MEMORY_PATH)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", prefix=f".{MEMORY_PATH.name}.", suffix=".tmp",
+                dir=MEMORY_PATH.parent, delete=False, encoding="utf-8") as stream:
+            temporary = Path(stream.name)
+            json.dump(memory, stream, ensure_ascii=False, indent=1)
+            stream.write("\n")
+        os.replace(temporary, MEMORY_PATH)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def load_memory():
@@ -325,6 +362,12 @@ def merge_existing(entries, existing_entries, replaced):
 
 
 def harvest():
+    """Rebuild memory exclusively; another process must wait and retry."""
+    with harvest_lock():
+        _harvest_unlocked()
+
+
+def _harvest_unlocked():
     """Merge only source/PPTX harvests whose edition dates match."""
     existing = load_memory()
     entries, warnings, dates = {}, [], set()
@@ -591,7 +634,7 @@ def main():
             harvest()
         else:
             draft(args.code, args.force, args.out, args.include_self)
-    except (ValueError, FileNotFoundError, FileExistsError) as exc:
+    except (ValueError, FileNotFoundError, FileExistsError, HarvestBusyError) as exc:
         parser.error(str(exc))
 
 
