@@ -6,7 +6,8 @@
   (VAR)  no monotone ending within a zodiac;
   (MIN)  no over-compressed line (>= MIN_CHARS).
 Usage: py qa.py 0709    (run from this folder; arg = MMDD code, e.g. 0709 = July 9)"""
-import importlib, os, sys, re, io
+import importlib, os, sys, re
+from unittest.mock import patch
 from collections import Counter
 from PIL import ImageFont
 
@@ -221,14 +222,18 @@ def check(S):
             problems.extend(line_problems(z, l))
     return problems, overflow, worst
 
-def main():
-    """Preserve the legacy command-line report while keeping imports side-effect free."""
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8")
-    date = sys.argv[1]
-    # importing a build module triggers prs.save(); QA only needs SUMMARIES -> no-op save.
+def main(argv=None):
+    """Report QA failures in both text and the process status."""
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) != 1 or not re.fullmatch(r"[0-9]{4}", args[0]):
+        print("사용법: py -X utf8 qa.py MMDD", file=sys.stderr)
+        return 2
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    # Legacy build modules may save on import; leave that safeguard local to this import.
     import pptx.presentation
-    pptx.presentation.Presentation.save = lambda *a, **k: None
-    mod = importlib.import_module(f"build_{date}")
+    with patch.object(pptx.presentation.Presentation, "save", lambda *a, **k: None):
+        mod = importlib.import_module(f"build_{args[0]}")
     S = mod.SUMMARIES
     problems, overflow, worst = check(S)
 
@@ -239,6 +244,7 @@ def main():
     print("\nRESULT:", "PASS" if not problems else f"FAIL - {len(problems)} issue(s)")
     for p in problems:
         print("  -", p)
+    return int(bool(problems))
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

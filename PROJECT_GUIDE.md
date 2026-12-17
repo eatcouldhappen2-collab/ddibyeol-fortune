@@ -116,12 +116,11 @@ py -X utf8 fortune_memory.py draft 0709
 - 새 형식 `build_MMDD.py`는 데이터(`COVER`·`SCORES`·`SUMMARIES`)만 담고 실제 채우기는 `build_common.py`가 한다.
   `fortune_memory.json`·`todo_*.txt`에는 원문이 들어 있으므로 저장소에 올리지 않는다(`.gitignore`).
 
-메모리를 쓰지 않고 손으로 만들 때는 가장 최근 빌드 스크립트를 복제해 아래만 바꾼다(구 형식).
-- 표지 날짜 문자열: 예) `"2026년 7월9일 목요일"` (요일 정확히! `"5월11일" in ...` 탐지 로직은 그대로 둔다)
+메모리를 쓰지 않고 손으로 만들 때는 가장 최근 빌드 스크립트를 복제해 아래만 바꾼다.
+- `COVER` 표지 날짜 문자열: 예) `"2026년 7월9일 목요일"` (요일 정확히!)
 - `SCORES`: `src_MMDD.txt` 1행을 그대로
 - `SUMMARIES`: 12간지 × 6칸 **2줄 요약**을 원문(slot1~6)을 압축해 새로 작성(작성 규칙은 §6)
-- 저장 파일명: `prs.save(os.path.join(_OUT, "MMDD.pptx"))`
-- 경로 변수 `_TPL`/`_OUT`는 손대지 않으면 자동으로 `3_템플릿`/`4_PPTX`를 가리킨다.
+- `build(...)`의 첫 인수: 새 날짜의 `MMDD` 코드 (저장 파일명에 사용)
 
 > SUMMARIES 작성 자체는 `.claude/agents/fortune-writer.md` 서브에이전트에 위임할 수 있다.
 
