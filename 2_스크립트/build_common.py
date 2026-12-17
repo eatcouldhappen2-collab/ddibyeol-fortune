@@ -4,6 +4,7 @@
 Use ``build(code, cover, scores, summaries)`` from a date module's main guard.
 """
 import os
+import tempfile
 from pptx import Presentation
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
@@ -54,47 +55,84 @@ def fortune_slots(tf):
         groups.append(cur)
     return groups
 
+def validate_input(code, cover, scores, summaries):
+    if not (isinstance(code, str) and len(code) == 4 and code.isascii() and code.isdigit()):
+        raise ValueError("날짜 코드는 숫자 네 자리여야 합니다")
+    if not isinstance(cover, str) or not cover.strip():
+        raise ValueError("표지 날짜가 비었습니다")
+    zodiacs = set(SLIDE_ZODIAC.values())
+    for label, mapping in (("점수", scores), ("운세", summaries)):
+        if not isinstance(mapping, dict) or set(mapping) != zodiacs:
+            raise ValueError(f"{label}: 12띠 항목이 필요합니다")
+    for zodiac in SLIDE_ZODIAC.values():
+        values, rows = scores[zodiac], summaries[zodiac]
+        if not isinstance(values, (list, tuple)) or len(values) != 3:
+            raise ValueError(f"{zodiac}: 점수 3칸이 필요합니다")
+        if not isinstance(rows, (list, tuple)) or len(rows) != 6:
+            raise ValueError(f"{zodiac}: 운세 6칸이 필요합니다")
+        for row in rows:
+            if (not isinstance(row, (list, tuple)) or len(row) != 2
+                    or not all(isinstance(line, str) and line.strip() for line in row)):
+                raise ValueError(f"{zodiac}: 각 칸은 비어 있지 않은 운세 두 줄이어야 합니다")
+
+
+def inspect_template(prs):
+    """Resolve every target before changing or saving anything."""
+    if len(prs.slides) != 13:
+        raise ValueError("양식은 표지와 12띠를 포함해 13장이어야 합니다")
+    cover_targets = [para for shape in prs.slides[0].shapes if shape.has_text_frame
+                     for para in shape.text_frame.paragraphs if "5월11일" in para.text]
+    if len(cover_targets) != 1:
+        raise ValueError("표지 날짜 자리표시자는 한 곳이어야 합니다")
+    targets = {}
+    for sidx, zodiac in SLIDE_ZODIAC.items():
+        slide = prs.slides[sidx - 1]
+        score_boxes = sorted((sh for sh in slide.shapes if sh.has_text_frame
+                              and sh.text_frame.text.strip().endswith("점")
+                              and len(sh.text_frame.text.strip()) <= 5),
+                             key=lambda s: s.left)
+        if (len(score_boxes) != 3
+                or any(not box.text_frame.paragraphs[0].runs for box in score_boxes)):
+            raise ValueError(f"슬라이드 {sidx} {zodiac}: 점수 상자 3개가 필요합니다")
+        boxes = [sh for sh in slide.shapes
+                 if sh.has_text_frame and sh.height and sh.height > 4000000]
+        if not boxes:
+            raise ValueError(f"슬라이드 {sidx} {zodiac}: 운세 상자가 없습니다")
+        slots = fortune_slots(max(boxes, key=lambda s: s.height).text_frame)
+        if len(slots) != 6:
+            raise ValueError(f"슬라이드 {sidx} {zodiac}: 운세 자리표시자 6개가 필요합니다")
+        targets[zodiac] = score_boxes, slots
+    return cover_targets[0], targets
+
+
 def build(code, cover, scores, summaries, out_dir=None):
-    """Apply one day's values to the template and save ``code.pptx``."""
+    """Apply one day's complete values to a validated template."""
+    validate_input(code, cover, scores, summaries)
     out_dir = _DEFAULT_OUT if out_dir is None else os.fspath(out_dir)
     prs = Presentation(_TPL)
-    warnings = []
-
-    for sh in prs.slides[0].shapes:
-        if sh.has_text_frame and "5월11일" in sh.text_frame.text:
-            set_run_only(sh.text_frame.paragraphs[0], cover)
-    for sidx, zod in SLIDE_ZODIAC.items():
-        slide = prs.slides[sidx-1]
-        chong, jaemul, aejeong = scores[zod]
-
-        score_boxes = [sh for sh in slide.shapes
-                       if sh.has_text_frame and sh.text_frame.text.strip().endswith("점")
-                       and len(sh.text_frame.text.strip()) <= 5]
-        score_boxes.sort(key=lambda s: s.left)
-        if len(score_boxes) != 3:
-            warnings.append(f"slide {sidx} {zod}: found {len(score_boxes)} score boxes")
-        for box, val in zip(score_boxes, (chong, jaemul, aejeong)):
-            set_score(box, val)
-
-        big = [sh for sh in slide.shapes
-               if sh.has_text_frame and sh.height and sh.height > 4000000]
-        big = max(big, key=lambda s: s.height)
-        slots = fortune_slots(big.text_frame)
-        if len(slots) != 6:
-            warnings.append(f"slide {sidx} {zod}: {len(slots)} fortune slots (expected 6)")
-        for slot, (l1, l2) in zip(slots, summaries[zod]):
+    cover_target, targets = inspect_template(prs)
+    set_run_only(cover_target, cover)
+    for zodiac, (score_boxes, slots) in targets.items():
+        for box, value in zip(score_boxes, scores[zodiac]):
+            set_score(box, value)
+        for slot, (l1, l2) in zip(slots, summaries[zodiac]):
             if len(slot) >= 2:
                 set_run_only(slot[0], l1)
                 set_run_only(slot[1], l2)
                 for extra in slot[2:]:
                     set_run_only(extra, "")
-            elif len(slot) == 1:
+            else:
                 set_run_only(slot[0], l1 + " " + l2)
 
-    prs.save(os.path.join(out_dir, f"{code}.pptx"))
+    # Stage on the same filesystem so save errors leave an earlier output intact.
+    output = os.path.join(out_dir, f"{code}.pptx")
+    fd, staged = tempfile.mkstemp(prefix=f".{code}.", suffix=".pptx", dir=out_dir)
+    os.close(fd)
+    try:
+        prs.save(staged)
+        os.replace(staged, output)
+    finally:
+        if os.path.exists(staged):
+            os.unlink(staged)
     print(f"Saved {code}.pptx")
-    if warnings:
-        print("WARNINGS:")
-        for w in warnings: print(" -", w)
-    else:
-        print("No warnings; all 12 slides updated.")
+    print("No warnings; all 12 slides updated.")
