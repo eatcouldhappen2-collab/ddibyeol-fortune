@@ -86,7 +86,7 @@ try {
       if ((Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash -ne $beforeHash) {
         throw "내보내는 동안 원본 PPTX가 변경되어 교체하지 않았습니다: $c"
       }
-      Publish-EditionSet $path $deckStage $deckBackup $out $stage $backup
+      Publish-EditionSet $path $deckStage $deckBackup $out $stage $backup $beforeHash
       Start-Sleep -Milliseconds 300
       Write-Output "$c : 글꼴 임베드 + PNG ${n}장 완료"
       $ok++

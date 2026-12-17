@@ -7,6 +7,8 @@ function Reset-Fixture([switch]$NoOldImages) {
   if (-not $NoOldImages) { $script:folders.png = "old-png" }
   $script:failMove = ""
   $script:failReplace = ""
+  $script:failAfterBackup = $false
+  $script:saveBeforeReplace = $false
   $script:failExtras = $false
 }
 function Test-Path([string]$LiteralPath, [string]$PathType) {
@@ -27,9 +29,27 @@ function Replace-EditionFile([string]$From, [string]$To, [string]$Backup) {
   if (-not $script:files.ContainsKey($From) -or -not $script:files.ContainsKey($To)) {
     throw "unexpected replace: $From -> $To"
   }
+  if ($From -eq "deckStage" -and $script:saveBeforeReplace) {
+    $script:files[$To] = "latest-pptx"
+  }
   $script:files[$Backup] = $script:files[$To]
+  if ($From -eq "deckStage" -and $script:failAfterBackup) {
+    $script:files.Remove($To)
+    throw "synthetic Windows error 1177"
+  }
   $script:files[$To] = $script:files[$From]
   $script:files.Remove($From)
+}
+function Move-EditionFile([string]$From, [string]$To) {
+  if (-not $script:files.ContainsKey($From) -or $script:files.ContainsKey($To)) {
+    throw "unexpected move: $From -> $To"
+  }
+  $script:files[$To] = $script:files[$From]
+  $script:files.Remove($From)
+}
+function Get-FileHash([string]$LiteralPath, [string]$Algorithm, [string]$ErrorAction) {
+  if (-not $script:files.ContainsKey($LiteralPath)) { throw "missing file: $LiteralPath" }
+  return @{ Hash = $script:files[$LiteralPath] }
 }
 function Copy-EditionExtras([string]$Out, [string]$Stage) {
   if ($script:failExtras) { throw "synthetic sidecar copy failure" }
@@ -42,7 +62,7 @@ function Assert-Equal($Actual, $Expected, [string]$Message) {
   if ($Actual -ne $Expected) { throw "$Message (actual=$Actual; expected=$Expected)" }
 }
 function Publish-Fixture {
-  Publish-EditionSet deck deckStage deckBackup png pngStage pngBackup
+  Publish-EditionSet deck deckStage deckBackup png pngStage pngBackup "old-pptx"
 }
 function Expect-Failure([string]$Pattern) {
   $message = ""
@@ -87,4 +107,23 @@ $script:failExtras = $true
 Expect-Failure "*synthetic sidecar copy failure*"
 Assert-Equal $script:files.deck "old-pptx" "sidecar copy failure leaves PPTX untouched"
 Assert-Equal $script:folders.png "old-png" "sidecar copy failure leaves PNG untouched"
-Write-Output "PASS: six synthetic edition publish/rollback cases"
+
+function Test-SaveBeforeReplace {
+  Reset-Fixture
+  $script:saveBeforeReplace = $true
+  Expect-Failure "*원본 PPTX가 변경*"
+  Assert-Equal $script:files.deck "latest-pptx" "late save is restored at the original path"
+  Assert-Equal $script:folders.png "old-png" "late save restores old PNG"
+}
+
+function Test-ReplaceFailureAfterBackup {
+  Reset-Fixture
+  $script:failAfterBackup = $true
+  Expect-Failure "synthetic Windows error 1177"
+  Assert-Equal $script:files.deck "old-pptx" "error 1177 restores PPTX at the original path"
+  Assert-Equal $script:folders.png "old-png" "error 1177 restores PNG"
+}
+
+Test-SaveBeforeReplace
+Test-ReplaceFailureAfterBackup
+Write-Output "PASS: eight synthetic edition publish/rollback cases"

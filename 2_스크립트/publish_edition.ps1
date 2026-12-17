@@ -11,6 +11,10 @@ function Move-EditionDirectory([string]$From, [string]$To) {
   [IO.Directory]::Move($From, $To)
 }
 
+function Move-EditionFile([string]$From, [string]$To) {
+  [IO.File]::Move($From, $To)
+}
+
 function Replace-EditionFile([string]$From, [string]$To, [string]$Backup) {
   [IO.File]::Replace($From, $To, $Backup)
 }
@@ -31,7 +35,7 @@ function Remove-EditionBackup([string]$LiteralPath, [switch]$Directory) {
 
 function Publish-EditionSet(
     [string]$Deck, [string]$DeckStage, [string]$DeckBackup,
-    [string]$Out, [string]$Stage, [string]$Backup) {
+    [string]$Out, [string]$Stage, [string]$Backup, [string]$BeforeHash) {
   # Caller holds the per-edition mutex over staging and publish. The destinations
   # are separate paths: a process crash or concurrent reader is not transactional.
   if (-not (Test-Path -LiteralPath $Deck -PathType Leaf) -or
@@ -50,15 +54,24 @@ function Publish-EditionSet(
     }
     Replace-EditionFile $DeckStage $Deck $DeckBackup
     $deckReplaced = $true
+    # Check the file actually displaced by Replace, even if it changed after the caller's check.
+    if ((Get-FileHash -LiteralPath $DeckBackup -Algorithm SHA256 -ErrorAction Stop).Hash -ne $BeforeHash) {
+      throw "내보내는 동안 원본 PPTX가 변경되어 교체를 취소합니다: $Deck"
+    }
     Move-EditionDirectory $Stage $Out
   } catch {
     $failure = $_
     $rollbackErrors = @()
     if ($deckReplaced -or (Test-Path -LiteralPath $DeckBackup -PathType Leaf)) {
       try {
-        $failedDeck = "$DeckBackup.failed"
-        Replace-EditionFile $DeckBackup $Deck $failedDeck
-        try { Remove-EditionBackup $failedDeck } catch { Write-Warning "실패한 임시본을 정리하지 못했습니다: $failedDeck" }
+        if (Test-Path -LiteralPath $Deck -PathType Leaf) {
+          $failedDeck = "$DeckBackup.failed"
+          Replace-EditionFile $DeckBackup $Deck $failedDeck
+          try { Remove-EditionBackup $failedDeck } catch { Write-Warning "실패한 임시본을 정리하지 못했습니다: $failedDeck" }
+        } else {
+          # Replace can move the original to its backup before failing (Windows error 1177).
+          Move-EditionFile $DeckBackup $Deck
+        }
       }
       catch { $rollbackErrors += "PPTX 복구 실패, 백업 경로: $DeckBackup" }
     }
