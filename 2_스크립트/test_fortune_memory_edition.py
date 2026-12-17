@@ -53,6 +53,14 @@ class EditionTest(unittest.TestCase):
         with patch.object(fm, "Presentation", return_value=presentation("2027년 1월2일", total=12)):
             self.assertFalse(fm.extract_pptx(Path("0102.pptx"), dt.date(2027, 1, 2))[2])
 
+    def test_split_cover_year_controls_edition_match(self):
+        for bits in [("2027년", "1월2일"), ("1월2일", "2027년")]:
+            with self.subTest(bits=bits), patch.object(fm, "Presentation", return_value=presentation(*bits)):
+                self.assertFalse(fm.extract_pptx(Path("0102.pptx"), dt.date(2026, 1, 2))[2])
+                self.assertTrue(fm.extract_pptx(Path("0102.pptx"), dt.date(2027, 1, 2))[2])
+        with patch.object(fm, "Presentation", return_value=presentation("2026년", "2027년", "1월2일")):
+            self.assertFalse(fm.extract_pptx(Path("0102.pptx"), dt.date(2027, 1, 2))[2])
+
     def test_legacy_edition_survives_same_month_day_reharvest(self):
         base = {"l1": "한 줄.", "l2": "두 줄.", "date": "0102", "zodiac": "쥐", "slot": 1,
                 "edited": False}
@@ -73,6 +81,17 @@ class EditionTest(unittest.TestCase):
         self.assertIsNone(fm.parse_draft(fake, dt.date(2027, 1, 2)))
         self.assertEqual(fm.parse_draft(fake, dt.date(2026, 1, 2)), {})
         self.assertIsNone(fm.cover_date("2027년 2월30일"))
+
+    def test_legacy_build_literal_cover_controls_edition_match(self):
+        fake = types.SimpleNamespace(is_file=lambda: True, read_text=lambda **kw: """
+SUMMARIES = {'쥐': [('초안 첫 줄.', '초안 둘째 줄.')]}
+for sh in prs.slides[0].shapes:
+    if sh.has_text_frame and '5월11일' in sh.text_frame.text:
+        set_run_only(sh.text_frame.paragraphs[0], '2027년 7월9일 금요일')
+""")
+        self.assertIsNone(fm.parse_draft(fake, dt.date(2026, 7, 9)))
+        draft = fm.parse_draft(fake, dt.date(2027, 7, 9))
+        self.assertTrue(fm.approved_variant(draft, ("편집한 첫 줄.", "초안 둘째 줄."), "쥐", 1))
 
 
 if __name__ == "__main__":

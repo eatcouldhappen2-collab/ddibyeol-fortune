@@ -24,7 +24,8 @@ ZOD = ["쥐", "소", "호랑이", "토끼", "용", "뱀", "말", "양", "원숭�
 WEEKDAYS = "월화수목금토일"
 LEGACY_YEAR = 2026  # Variants harvested before the year field existed all come from 2026.
 SLOT_RE = re.compile(r"^\s*slot([1-6])\s+[^:]*:\s*(.*)$")
-COVER_DATE_RE = re.compile(r"(?<!\d)(?:(\d{4})\s*년\s*)?(\d{1,2})\s*월\s*(\d{1,2})\s*일(?!\d)")
+COVER_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일(?!\d)")
+COVER_YEAR_RE = re.compile(r"(?<!\d)(\d{4})\s*년")
 HEADER_RE = re.compile(r"^---\s*(쥐|소|호랑이|토끼|용|뱀|말|양|원숭이|닭|개|돼지)\s*---")
 
 
@@ -40,12 +41,13 @@ def date_key(variant):
 
 def cover_date(text):
     """Read one unambiguous date from the cover (old yearless covers are 2026 only)."""
-    matches = list(COVER_DATE_RE.finditer(text))
-    if len(matches) != 1:
+    dates = COVER_DATE_RE.findall(text)
+    years = set(COVER_YEAR_RE.findall(text))
+    if len(dates) != 1 or len(years) > 1:
         return None
-    year, month, day = matches[0].groups()
+    month, day = dates[0]
     try:
-        return dt.date(int(year) if year else LEGACY_YEAR, int(month), int(day))
+        return dt.date(int(next(iter(years), LEGACY_YEAR)), int(month), int(day))
     except ValueError:
         return None
 
@@ -126,6 +128,25 @@ def parse_source(path):
     }
 
 
+def legacy_cover_dates(tree):
+    """Read dates written directly to the old template's cover textbox."""
+    covers = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If) or not any(
+                isinstance(part, ast.Constant) and part.value == "5월11일" for part in ast.walk(node.test)):
+            continue
+        for statement in node.body:
+            if not isinstance(statement, ast.Expr):
+                continue
+            call = statement.value
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id == "set_run_only" and len(call.args) == 2):
+                text = call.args[1]
+                covers.append(cover_date(text.value) if isinstance(text, ast.Constant)
+                              and isinstance(text.value, str) else None)
+    return covers
+
+
 def parse_draft(path, expected_date=None):
     """Read SUMMARIES with AST so an old build module is never imported."""
     if not path.is_file():
@@ -143,6 +164,8 @@ def parse_draft(path, expected_date=None):
                     covers.append(cover_date(node.value.value))
                 else:
                     return None
+        if not covers:
+            covers = legacy_cover_dates(tree)
         if covers != [expected_date] and (covers or expected_date.year != LEGACY_YEAR):
             return None
     for node in tree.body:
@@ -166,11 +189,9 @@ def extract_pptx(path, expected_date):
         return approved, [f"{path.name}: pptx를 열 수 없습니다 ({exc})"], False
     if len(presentation.slides) < 13:
         return approved, [f"{path.name}: 슬라이드가 13장보다 적습니다"], False
-    cover_dates = []
-    for shape in presentation.slides[0].shapes:
-        if shape.has_text_frame:
-            cover_dates.extend(match.group(0) for match in COVER_DATE_RE.finditer(shape.text_frame.text))
-    if len(cover_dates) != 1 or cover_date(cover_dates[0]) != expected_date:
+    cover_text = "\n".join(shape.text_frame.text for shape in presentation.slides[0].shapes
+                           if shape.has_text_frame)
+    if cover_date(cover_text) != expected_date:
         return approved, [f"{path.name}: 표지 날짜가 원문 {expected_date.isoformat()}와 일치하지 않거나 불명확합니다"], False
     for index, zodiac in enumerate(ZOD, start=2):
         slide = presentation.slides[index - 1]
