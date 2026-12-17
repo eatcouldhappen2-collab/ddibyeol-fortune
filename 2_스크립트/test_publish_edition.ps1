@@ -9,6 +9,7 @@ function Reset-Fixture([switch]$NoOldImages) {
   $script:failReplace = ""
   $script:failAfterBackup = $false
   $script:saveBeforeReplace = $false
+  $script:saveAfterReplace = $false
   $script:failExtras = $false
 }
 function Test-Path([string]$LiteralPath, [string]$PathType) {
@@ -39,6 +40,9 @@ function Replace-EditionFile([string]$From, [string]$To, [string]$Backup) {
   }
   $script:files[$To] = $script:files[$From]
   $script:files.Remove($From)
+  if ($From -eq "deckStage" -and $script:saveAfterReplace) {
+    $script:files[$To] = "latest-pptx"
+  }
 }
 function Move-EditionFile([string]$From, [string]$To) {
   if (-not $script:files.ContainsKey($From) -or $script:files.ContainsKey($To)) {
@@ -82,6 +86,7 @@ $script:failMove = "pngStage"
 Expect-Failure "*synthetic PNG move failure*"
 Assert-Equal $script:files.deck "old-pptx" "PNG publish failure restores PPTX"
 Assert-Equal $script:folders.png "old-png" "PNG publish failure restores PNG"
+Assert-Equal ($script:files.ContainsKey("deckBackup.failed")) $false "rollback removes staged PPTX"
 
 Reset-Fixture
 $script:failReplace = "deckStage"
@@ -124,6 +129,18 @@ function Test-ReplaceFailureAfterBackup {
   Assert-Equal $script:folders.png "old-png" "error 1177 restores PNG"
 }
 
+function Test-SaveAfterReplace {
+  Reset-Fixture
+  $script:saveAfterReplace = $true
+  $script:failMove = "pngStage"
+  $warnings = Expect-Failure "*synthetic PNG move failure*" 3>&1
+  Assert-Equal $script:files.deck "old-pptx" "PNG publish failure restores PPTX"
+  Assert-Equal $script:folders.png "old-png" "PNG publish failure restores PNG"
+  Assert-Equal $script:files['deckBackup.failed'] "latest-pptx" "rollback preserves the latest save"
+  Assert-Equal ([string]$warnings -like '*deckBackup.failed*') $true "warning reports the preserved path"
+}
+
 Test-SaveBeforeReplace
 Test-ReplaceFailureAfterBackup
-Write-Output "PASS: eight synthetic edition publish/rollback cases"
+Test-SaveAfterReplace
+Write-Output "PASS: nine synthetic edition publish/rollback cases"

@@ -43,6 +43,7 @@ function Publish-EditionSet(
       -not (Test-Path -LiteralPath $Stage -PathType Container)) {
     throw "교체에 필요한 PPTX 또는 임시 산출물 없음"
   }
+  $stagedDeckHash = (Get-FileHash -LiteralPath $DeckStage -Algorithm SHA256 -ErrorAction Stop).Hash
   $hadOldImages = Test-Path -LiteralPath $Out -PathType Container
   $movedOldImages = $false
   $deckReplaced = $false
@@ -67,7 +68,14 @@ function Publish-EditionSet(
         if (Test-Path -LiteralPath $Deck -PathType Leaf) {
           $failedDeck = "$DeckBackup.failed"
           Replace-EditionFile $DeckBackup $Deck $failedDeck
-          try { Remove-EditionBackup $failedDeck } catch { Write-Warning "실패한 임시본을 정리하지 못했습니다: $failedDeck" }
+          # Compare the file actually displaced by rollback, even if a build saved after publish.
+          try {
+            if ((Get-FileHash -LiteralPath $failedDeck -Algorithm SHA256 -ErrorAction Stop).Hash -eq $stagedDeckHash) {
+              Remove-EditionBackup $failedDeck
+            } else {
+              Write-Warning "복구 중 밀어낸 PPTX를 보존했습니다: $failedDeck"
+            }
+          } catch { Write-Warning "복구 중 밀어낸 PPTX를 정리하지 못했습니다: $failedDeck" }
         } else {
           # Replace can move the original to its backup before failing (Windows error 1177).
           Move-EditionFile $DeckBackup $Deck
