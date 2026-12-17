@@ -1,10 +1,12 @@
 # -*- coding: utf-8 -*-
 """Fill the 0511.pptx template with summarized July-09 fortunes -> 0709.pptx."""
-from pptx import Presentation
 import os
+from build_common import build
+
 _BASE = os.path.dirname(os.path.abspath(__file__))
 _TPL = os.path.join(_BASE, "..", "3_템플릿")
 _OUT = os.path.join(_BASE, "..", "4_PPTX")
+COVER = "2026년 7월9일 목요일"
 
 # ---- Scores per zodiac (총운, 재물, 애정) read from 6월 운세.xlsx, June 29 ----
 SCORES = {"쥐": (73,72,81), "소": (97,97,87), "호랑이": (88,96,85), "토끼": (70,79,82), "용": (69,79,91), "뱀": (85,77,92), "말": (90,89,93), "양": (91,94,92), "원숭이": (88,82,91), "닭": (83,82,86), "개": (81,84,83), "돼지": (73,91,87)}
@@ -109,92 +111,11 @@ SUMMARIES = {
  ],
 }
 
-# Slide order (1-based) -> zodiac, matching Excel column order
-SLIDE_ZODIAC = {
-    2:"쥐", 3:"소", 4:"호랑이", 5:"토끼", 6:"용", 7:"뱀",
-    8:"말", 9:"양", 10:"원숭이", 11:"닭", 12:"개", 13:"돼지",
-}
 
-def set_run_only(para, text):
-    """Set paragraph text into its first run, drop the rest (keeps font)."""
-    runs = para.runs
-    if not runs:
-        para.text = text
-        return
-    runs[0].text = text
-    for r in runs[1:]:
-        r._r.getparent().remove(r._r)
+def main():
+    build("0709", COVER, SCORES, SUMMARIES, out_dir=_OUT,
+          template_path=os.path.join(_TPL, "0511.pptx"))
 
-def set_score(box, val):
-    """Set a 'NN점' box to f'{val}점' robustly, regardless of run count."""
-    para = box.text_frame.paragraphs[0]
-    runs = para.runs
-    para.runs[0].text = str(val)        # number -> first run (keeps its font)
-    jeom_idx = next((i for i, r in enumerate(runs) if "점" in r.text), None)
-    if jeom_idx is None:
-        runs[0].text = f"{val}점"
-        for r in runs[1:]:
-            r._r.getparent().remove(r._r)
-    else:
-        runs[jeom_idx].text = "점"
-        for i, r in enumerate(runs):
-            if i not in (0, jeom_idx):
-                r._r.getparent().remove(r._r)
 
-def fortune_slots(tf):
-    """Group non-empty paragraphs separated by blank ones -> list of [paras]."""
-    groups, cur = [], []
-    for para in tf.paragraphs:
-        if para.text.strip() == "":
-            if cur:
-                groups.append(cur); cur = []
-        else:
-            cur.append(para)
-    if cur:
-        groups.append(cur)
-    return groups
-
-prs = Presentation(os.path.join(_TPL, "0511.pptx"))
-warnings = []
-
-# --- cover slide: update the date line ---
-for sh in prs.slides[0].shapes:
-    if sh.has_text_frame and "5월11일" in sh.text_frame.text:
-        set_run_only(sh.text_frame.paragraphs[0], "2026년 7월9일 목요일")
-for sidx, zod in SLIDE_ZODIAC.items():
-    slide = prs.slides[sidx-1]
-    chong, jaemul, aejeong = SCORES[zod]
-
-    # --- score boxes: the 3 textboxes whose text is "NN점" ---
-    score_boxes = [sh for sh in slide.shapes
-                   if sh.has_text_frame and sh.text_frame.text.strip().endswith("점")
-                   and len(sh.text_frame.text.strip()) <= 5]
-    score_boxes.sort(key=lambda s: s.left)  # left->right : 총운, 재물, 애정
-    if len(score_boxes) != 3:
-        warnings.append(f"slide {sidx} {zod}: found {len(score_boxes)} score boxes")
-    for box, val in zip(score_boxes, (chong, jaemul, aejeong)):
-        set_score(box, val)
-
-    # --- big fortune text box (height > 4,000,000) ---
-    big = [sh for sh in slide.shapes
-           if sh.has_text_frame and sh.height and sh.height > 4000000]
-    big = max(big, key=lambda s: s.height)
-    slots = fortune_slots(big.text_frame)
-    if len(slots) != 6:
-        warnings.append(f"slide {sidx} {zod}: {len(slots)} fortune slots (expected 6)")
-    for slot, (l1, l2) in zip(slots, SUMMARIES[zod]):
-        if len(slot) >= 2:
-            set_run_only(slot[0], l1)
-            set_run_only(slot[1], l2)
-            for extra in slot[2:]:
-                set_run_only(extra, "")
-        elif len(slot) == 1:
-            set_run_only(slot[0], l1 + " " + l2)
-
-prs.save(os.path.join(_OUT, "0709.pptx"))
-print("Saved 0709.pptx")
-if warnings:
-    print("WARNINGS:")
-    for w in warnings: print(" -", w)
-else:
-    print("No warnings; all 12 slides updated.")
+if __name__ == "__main__":
+    main()

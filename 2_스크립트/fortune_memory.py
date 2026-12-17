@@ -7,9 +7,12 @@ Usage: ``py -X utf8 fortune_memory.py harvest`` or
 import argparse
 import ast
 import datetime as dt
+import errno
 import json
 import os
 import re
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from pptx import Presentation
@@ -24,6 +27,8 @@ ZOD = ["쥐", "소", "호랑이", "토끼", "용", "뱀", "말", "양", "원숭�
 WEEKDAYS = "월화수목금토일"
 LEGACY_YEAR = 2026  # Variants harvested before the year field existed all come from 2026.
 SLOT_RE = re.compile(r"^\s*slot([1-6])\s+[^:]*:\s*(.*)$")
+COVER_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})\s*월\s*(\d{1,2})\s*일(?!\d)")
+COVER_YEAR_RE = re.compile(r"(?<!\d)(\d{4})\s*년")
 HEADER_RE = re.compile(r"^---\s*(쥐|소|호랑이|토끼|용|뱀|말|양|원숭이|닭|개|돼지)\s*---")
 
 
@@ -35,6 +40,29 @@ def normalized(text):
 def date_key(variant):
     """Return a year-aware sort key so January of next year outranks December."""
     return (variant.get("year", LEGACY_YEAR), variant["date"])
+
+
+def cover_date(text):
+    """Read one unambiguous date from the cover (old yearless covers are 2026 only)."""
+    dates = COVER_DATE_RE.findall(text)
+    years = set(COVER_YEAR_RE.findall(text))
+    if len(dates) != 1 or len(years) > 1:
+        return None
+    month, day = dates[0]
+    try:
+        return dt.date(int(next(iter(years), LEGACY_YEAR)), int(month), int(day))
+    except ValueError:
+        return None
+
+
+def edition_date(source):
+    return dt.date(source["year"], source["month"], source["day"])
+
+
+def variant_text_key(variant):
+    # Keep dated provenance even if adjacent editions used identical wording.
+    return (normalized(variant["l1"] + variant["l2"]), date_key(variant),
+            variant["zodiac"], variant.get("slot"))
 
 
 def fortune_groups(text_frame):
@@ -103,7 +131,26 @@ def parse_source(path):
     }
 
 
-def parse_draft(path):
+def legacy_cover_dates(tree):
+    """Read dates written directly to the old template's cover textbox."""
+    covers = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If) or not any(
+                isinstance(part, ast.Constant) and part.value == "5월11일" for part in ast.walk(node.test)):
+            continue
+        for statement in node.body:
+            if not isinstance(statement, ast.Expr):
+                continue
+            call = statement.value
+            if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                    and call.func.id == "set_run_only" and len(call.args) == 2):
+                text = call.args[1]
+                covers.append(cover_date(text.value) if isinstance(text, ast.Constant)
+                              and isinstance(text.value, str) else None)
+    return covers
+
+
+def parse_draft(path, expected_date=None):
     """Read SUMMARIES with AST so an old build module is never imported."""
     if not path.is_file():
         return None
@@ -111,6 +158,19 @@ def parse_draft(path):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     except (OSError, SyntaxError, UnicodeError):
         return None
+    if expected_date is not None:
+        covers = []
+        for node in tree.body:
+            if isinstance(node, ast.Assign) and any(
+                    isinstance(target, ast.Name) and target.id == "COVER" for target in node.targets):
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    covers.append(cover_date(node.value.value))
+                else:
+                    return None
+        if not covers:
+            covers = legacy_cover_dates(tree)
+        if covers != [expected_date] and (covers or expected_date.year != LEGACY_YEAR):
+            return None
     for node in tree.body:
         if not isinstance(node, ast.Assign):
             continue
@@ -123,7 +183,7 @@ def parse_draft(path):
     return None
 
 
-def extract_pptx(path):
+def extract_pptx(path, expected_date):
     """Extract the six two-line approved summaries from slides 2 through 13."""
     approved, warnings = {}, []
     try:
@@ -131,7 +191,11 @@ def extract_pptx(path):
     except Exception as exc:
         return approved, [f"{path.name}: pptx를 열 수 없습니다 ({exc})"], False
     if len(presentation.slides) < 13:
-        return approved, [f"{path.name}: 슬라이드가 13장보다 적습니다"], True
+        return approved, [f"{path.name}: 슬라이드가 13장보다 적습니다"], False
+    cover_text = "\n".join(shape.text_frame.text for shape in presentation.slides[0].shapes
+                           if shape.has_text_frame)
+    if cover_date(cover_text) != expected_date:
+        return approved, [f"{path.name}: 표지 날짜가 원문 {expected_date.isoformat()}와 일치하지 않거나 불명확합니다"], False
     for index, zodiac in enumerate(ZOD, start=2):
         slide = presentation.slides[index - 1]
         boxes = [shape for shape in slide.shapes
@@ -155,10 +219,44 @@ def source_files():
             yield path
 
 
+class HarvestBusyError(RuntimeError):
+    """A different process is already rebuilding this memory."""
+
+
+@contextmanager
+def harvest_lock():
+    """Serialize the complete read–merge–write transaction for one memory path."""
+    path = MEMORY_PATH.with_suffix(MEMORY_PATH.suffix + ".lock")
+    # Keep the lock file itself: removing it permits two concurrent owners of different inodes.
+    with path.open("a+b") as handle:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise HarvestBusyError("다른 운세 메모리 수집이 진행 중입니다. 종료 뒤 다시 시도하세요.") from exc
+        yield  # OS releases the lock when the handle closes, including on failure.
+
+
 def save_memory(memory):
-    tmp = MEMORY_PATH.with_name(MEMORY_PATH.name + ".tmp")
-    tmp.write_text(json.dumps(memory, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    os.replace(tmp, MEMORY_PATH)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", prefix=f".{MEMORY_PATH.name}.", suffix=".tmp",
+                dir=MEMORY_PATH.parent, delete=False, encoding="utf-8") as stream:
+            temporary = Path(stream.name)
+            json.dump(memory, stream, ensure_ascii=False, indent=1)
+            stream.write("\n")
+        os.replace(temporary, MEMORY_PATH)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def load_memory():
@@ -223,7 +321,8 @@ def apply_corrections(final_entries, corrections):
         item = final_entries[key]
         seen, kept = set(), []
         for variant in item["variants"]:
-            pair = (variant["l1"], variant["l2"])
+            pair = (variant["l1"], variant["l2"], date_key(variant),
+                    variant["zodiac"], variant.get("slot"))
             if pair in seen:
                 continue
             seen.add(pair)
@@ -245,7 +344,7 @@ def approved_variant(draft, approved, zodiac, slot):
 
 
 def merge_existing(entries, existing_entries, replaced):
-    """Keep variants whose (date, zodiac) was not re-harvested, merging sentences already collected."""
+    """Keep variants whose (year, date, zodiac) was not re-harvested."""
     preserved = 0
     for key, item in existing_entries.items():
         if (not isinstance(item, dict) or not isinstance(item.get("source"), str)
@@ -257,17 +356,17 @@ def merge_existing(entries, existing_entries, replaced):
                     or not isinstance(variant.get("zodiac"), str) or not isinstance(variant.get("edited"), bool)
                     or not isinstance(variant.get("year", LEGACY_YEAR), int)):
                 raise ValueError(f"메모리 파일 형식이 올바르지 않습니다: {key[:20]}")
-            if (variant["date"], variant["zodiac"]) in replaced:
+            if (*date_key(variant), variant["zodiac"]) in replaced:
                 # This date and zodiac are harvested again, so only carry edited onto the same new sentence.
                 target = entries.get(key)
                 if target is not None:
-                    text_key = normalized(variant["l1"] + variant["l2"])
+                    text_key = variant_text_key(variant)
                     current = target["variants"].get(text_key)
                     if current is not None:
                         current["edited"] = current["edited"] or variant["edited"]
                 continue
             target = entries.setdefault(key, {"source": item["source"], "variants": {}})
-            text_key = normalized(variant["l1"] + variant["l2"])
+            text_key = variant_text_key(variant)
             current = target["variants"].get(text_key)
             if current is None:
                 target["variants"][text_key] = dict(variant)
@@ -284,13 +383,22 @@ def merge_existing(entries, existing_entries, replaced):
 
 
 def harvest():
-    """Merge today's source/PPTX harvest into fortune_memory.json, preserving variants whose (date, zodiac) was not read."""
+    """Rebuild memory exclusively; another process must wait and retry."""
+    with harvest_lock():
+        _harvest_unlocked()
+
+
+def _harvest_unlocked():
+    """Merge only source/PPTX harvests whose edition dates match."""
     existing = load_memory()
     entries, warnings, dates = {}, [], set()
     replaced = set()
     for src_path in source_files():
         try:
             source = parse_source(src_path)
+            expected_date = edition_date(source)
+            if src_path.stem != "src_" + source["date"]:
+                raise ValueError(f"{src_path.name}: 파일명과 원문 날짜가 일치하지 않습니다")
         except ValueError as exc:
             warnings.append(str(exc))
             continue
@@ -299,24 +407,25 @@ def harvest():
         if not pptx_path.is_file() or pptx_path.name.startswith("~$"):
             warnings.append(f"{code}: 확정 pptx가 없어 건너뜁니다")
             continue
-        approved, pptx_warnings, opened = extract_pptx(pptx_path)
-        if opened:
-            dates.add(code)
+        approved, pptx_warnings, matched = extract_pptx(pptx_path, expected_date)
         warnings.extend(pptx_warnings)
-        draft = parse_draft(BASE / f"build_{code}.py")
+        if not matched:
+            continue
+        dates.add(expected_date)
+        draft = parse_draft(BASE / f"build_{code}.py", expected_date)
         for zodiac in ZOD:
             if zodiac not in approved:
                 continue
-            replaced.add((code, zodiac))
+            replaced.add((source["year"], code, zodiac))
             for slot, pair in enumerate(approved[zodiac], start=1):
                 raw = source["sources"][zodiac][slot - 1]
                 key = normalized(raw)
-                text_key = normalized(pair[0] + pair[1])
                 item = entries.setdefault(key, {"source": raw, "variants": {}})
                 edited = approved_variant(draft, pair, zodiac, slot)
-                old = item["variants"].get(text_key)
                 current = {"l1": pair[0], "l2": pair[1], "date": code, "year": source["year"],
                            "zodiac": zodiac, "slot": slot, "edited": edited}
+                text_key = variant_text_key(current)
+                old = item["variants"].get(text_key)
                 if old is None or date_key(current) >= date_key(old):
                     if old is not None:
                         current["edited"] = old["edited"] or edited
@@ -347,14 +456,14 @@ def harvest():
             print(" -", warning)
 
 
-def valid_candidates(memory, raw, code, include_self):
+def valid_candidates(memory, raw, code, include_self, year=LEGACY_YEAR):
     """Return QA-safe variants for raw text, in stored priority order."""
     item = memory["entries"].get(normalized(raw))
     if not item:
         return []
-    candidates = []
+    candidates, seen = [], set()
     for variant in item.get("variants", []):
-        if not include_self and variant.get("date") == code:
+        if not include_self and date_key(variant) == (year, code):
             continue
         l1 = terminalized(variant.get("l1", ""))
         l2 = terminalized(variant.get("l2", ""))
@@ -362,6 +471,10 @@ def valid_candidates(memory, raw, code, include_self):
             continue
         if qa.width_px(l1) > qa.WIDTH_LIMIT or qa.width_px(l2) > qa.WIDTH_LIMIT:
             continue
+        pair = normalized(l1 + l2)
+        if pair in seen:
+            continue
+        seen.add(pair)
         candidate = dict(variant)
         candidate["l1"], candidate["l2"] = l1, l2
         candidates.append(candidate)
@@ -471,6 +584,9 @@ def draft(code, force=False, out=None, include_self=False):
         raise ValueError("MMDD는 숫자 네 자리여야 합니다")
     src_path = BASE / f"src_{code}.txt"
     source = parse_source(src_path)
+    if source["date"] != code:
+        raise ValueError(f"{src_path.name}: 파일명과 원문 날짜가 일치하지 않습니다")
+    edition_date(source)  # Reject invalid calendar dates before touching output files.
     memory = load_memory()
     output = Path(out) if out else BASE / f"build_{code}.py"
     if not output.is_absolute():
@@ -483,7 +599,7 @@ def draft(code, force=False, out=None, include_self=False):
     memory_edited = memory_plain = 0
     for zodiac in ZOD:
         for slot, raw in enumerate(source["sources"][zodiac], start=1):
-            options = valid_candidates(memory, raw, code, include_self)
+            options = valid_candidates(memory, raw, code, include_self, source["year"])
             candidates[(zodiac, slot)] = options
             if options:
                 chosen = options[0]
@@ -539,7 +655,7 @@ def main():
             harvest()
         else:
             draft(args.code, args.force, args.out, args.include_self)
-    except (ValueError, FileNotFoundError, FileExistsError) as exc:
+    except (ValueError, FileNotFoundError, FileExistsError, HarvestBusyError) as exc:
         parser.error(str(exc))
 
 
