@@ -1,0 +1,90 @@
+﻿# Run with PowerShell; all operations below are in-memory test doubles, not real files or COM.
+. (Join-Path $PSScriptRoot "publish_edition.ps1")
+
+function Reset-Fixture([switch]$NoOldImages) {
+  $script:files = @{ deck = "old-pptx"; deckStage = "new-pptx" }
+  $script:folders = @{ pngStage = "new-png" }
+  if (-not $NoOldImages) { $script:folders.png = "old-png" }
+  $script:failMove = ""
+  $script:failReplace = ""
+  $script:failExtras = $false
+}
+function Test-Path([string]$LiteralPath, [string]$PathType) {
+  if ($PathType -eq "Leaf") { return $script:files.ContainsKey($LiteralPath) }
+  if ($PathType -eq "Container") { return $script:folders.ContainsKey($LiteralPath) }
+  throw "unhandled Test-Path case: $PathType"
+}
+function Move-EditionDirectory([string]$From, [string]$To) {
+  if ($From -eq $script:failMove) { throw "synthetic PNG move failure" }
+  if (-not $script:folders.ContainsKey($From) -or $script:folders.ContainsKey($To)) {
+    throw "unexpected move: $From -> $To"
+  }
+  $script:folders[$To] = $script:folders[$From]
+  $script:folders.Remove($From)
+}
+function Replace-EditionFile([string]$From, [string]$To, [string]$Backup) {
+  if ($From -eq $script:failReplace) { throw "synthetic replace failure" }
+  if (-not $script:files.ContainsKey($From) -or -not $script:files.ContainsKey($To)) {
+    throw "unexpected replace: $From -> $To"
+  }
+  $script:files[$Backup] = $script:files[$To]
+  $script:files[$To] = $script:files[$From]
+  $script:files.Remove($From)
+}
+function Copy-EditionExtras([string]$Out, [string]$Stage) {
+  if ($script:failExtras) { throw "synthetic sidecar copy failure" }
+}
+function Remove-EditionBackup([string]$LiteralPath, [switch]$Directory) {
+  if ($Directory) { $script:folders.Remove($LiteralPath) }
+  else { $script:files.Remove($LiteralPath) }
+}
+function Assert-Equal($Actual, $Expected, [string]$Message) {
+  if ($Actual -ne $Expected) { throw "$Message (actual=$Actual; expected=$Expected)" }
+}
+function Publish-Fixture {
+  Publish-EditionSet deck deckStage deckBackup png pngStage pngBackup
+}
+function Expect-Failure([string]$Pattern) {
+  $message = ""
+  try { Publish-Fixture }
+  catch { $message = $_.Exception.Message }
+  if ($message -notlike $Pattern) { throw "Expected $Pattern; observed $message" }
+}
+
+Reset-Fixture
+Publish-Fixture
+Assert-Equal $script:files.deck "new-pptx" "valid staged PPTX replaces old"
+Assert-Equal $script:folders.png "new-png" "valid staged PNG replaces old"
+Assert-Equal ($script:files.ContainsKey("deckBackup")) $false "backups removed after success"
+
+Reset-Fixture
+$script:failMove = "pngStage"
+Expect-Failure "*synthetic PNG move failure*"
+Assert-Equal $script:files.deck "old-pptx" "PNG publish failure restores PPTX"
+Assert-Equal $script:folders.png "old-png" "PNG publish failure restores PNG"
+
+Reset-Fixture
+$script:failReplace = "deckStage"
+Expect-Failure "*synthetic replace failure*"
+Assert-Equal $script:files.deck "old-pptx" "PPTX publish failure leaves original PPTX"
+Assert-Equal $script:folders.png "old-png" "PPTX publish failure restores PNG"
+
+Reset-Fixture -NoOldImages
+$script:failMove = "pngStage"
+Expect-Failure "*synthetic PNG move failure*"
+Assert-Equal $script:files.deck "old-pptx" "first PNG publish failure restores PPTX"
+Assert-Equal ($script:folders.ContainsKey("png")) $false "first publish failure leaves PNG absent"
+
+Reset-Fixture
+$script:failMove = "pngStage"
+$script:failReplace = "deckBackup"
+Expect-Failure "*PPTX 복구 실패, 백업 경로: deckBackup*"
+Assert-Equal $script:files.deckBackup "old-pptx" "rollback failure preserves recovery backup"
+Assert-Equal $script:folders.png "old-png" "PPTX rollback failure does not prevent PNG rollback"
+
+Reset-Fixture
+$script:failExtras = $true
+Expect-Failure "*synthetic sidecar copy failure*"
+Assert-Equal $script:files.deck "old-pptx" "sidecar copy failure leaves PPTX untouched"
+Assert-Equal $script:folders.png "old-png" "sidecar copy failure leaves PNG untouched"
+Write-Output "PASS: six synthetic edition publish/rollback cases"
