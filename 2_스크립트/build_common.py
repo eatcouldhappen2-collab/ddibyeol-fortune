@@ -68,6 +68,8 @@ def validate_input(code, cover, scores, summaries):
         values, rows = scores[zodiac], summaries[zodiac]
         if not isinstance(values, (list, tuple)) or len(values) != 3:
             raise ValueError(f"{zodiac}: 점수 3칸이 필요합니다")
+        if not all(type(value) is int for value in values):
+            raise ValueError(f"{zodiac}: 점수는 모두 정수여야 합니다")
         if not isinstance(rows, (list, tuple)) or len(rows) != 6:
             raise ValueError(f"{zodiac}: 운세 6칸이 필요합니다")
         for row in rows:
@@ -101,28 +103,28 @@ def inspect_template(prs):
         slots = fortune_slots(max(boxes, key=lambda s: s.height).text_frame)
         if len(slots) != 6:
             raise ValueError(f"슬라이드 {sidx} {zodiac}: 운세 자리표시자 6개가 필요합니다")
+        for i, slot in enumerate(slots, 1):
+            if len(slot) < 2:
+                raise ValueError(f"슬라이드 {sidx} {zodiac}: 운세 {i}번 칸에 문단 2개 이상이 필요합니다")
         targets[zodiac] = score_boxes, slots
     return cover_targets[0], targets
 
 
-def build(code, cover, scores, summaries, out_dir=None):
+def build(code, cover, scores, summaries, out_dir=None, *, template_path=None):
     """Apply one day's complete values to a validated template."""
     validate_input(code, cover, scores, summaries)
     out_dir = _DEFAULT_OUT if out_dir is None else os.fspath(out_dir)
-    prs = Presentation(_TPL)
+    prs = Presentation(_TPL if template_path is None else template_path)
     cover_target, targets = inspect_template(prs)
     set_run_only(cover_target, cover)
     for zodiac, (score_boxes, slots) in targets.items():
         for box, value in zip(score_boxes, scores[zodiac]):
             set_score(box, value)
         for slot, (l1, l2) in zip(slots, summaries[zodiac]):
-            if len(slot) >= 2:
-                set_run_only(slot[0], l1)
-                set_run_only(slot[1], l2)
-                for extra in slot[2:]:
-                    set_run_only(extra, "")
-            else:
-                set_run_only(slot[0], l1 + " " + l2)
+            set_run_only(slot[0], l1)
+            set_run_only(slot[1], l2)
+            for extra in slot[2:]:
+                set_run_only(extra, "")
 
     # Stage on the same filesystem so save errors leave an earlier output intact.
     output = os.path.join(out_dir, f"{code}.pptx")

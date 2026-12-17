@@ -38,6 +38,13 @@ def ecls(line):
         if re.search(p,s): return n
     return "(?)"+s[-2:]
 def clen(line): return len(re.sub(r"[\.\?\!]+$","",line.strip()))
+
+# false-positive / true-positive tests for 보세요 rule
+_BOSEYO_TESTS={"먹어 보세요":["'먹어 보세요'→'먹어보세요'"],"건드려보세요":["'건드려보세요'→'건드려 보세요'"],
+ "잡아 보세요":["'잡아 보세요'→'잡아보세요'"],"의논해 보세요":[],"즐겨보세요":[],
+ "여기 보세요":[], "천천히 보세요":[], "잘 보세요":[], "하늘을 보세요":[], "다시 보세요":[]}
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1 or not re.fullmatch(r"[0-9]{4}", args[0]):
@@ -59,19 +66,16 @@ def main(argv=None):
             if clen(l)<MIN_CHARS: problems.append(f"{z}: short: {l}")
             for v in qty_unit_violations(l): problems.append(f"{z}: 수량단위 {v}: {l}")
             for v in boseyo_violations(l): problems.append(f"{z}: 보세요 {v}: {l}")
-    print("RESULT:","PASS" if not problems else f"FAIL-{len(problems)}")
     for p in problems: print("  -",p)
-    # false-positive / true-positive tests for 보세요 rule
     print("--- boseyo tests ---")
-    tests={"먹어 보세요":["'먹어 보세요'→'먹어보세요'"],"건드려보세요":["'건드려보세요'→'건드려 보세요'"],
-     "잡아 보세요":["'잡아 보세요'→'잡아보세요'"],"의논해 보세요":[],"즐겨보세요":[],
-     "여기 보세요":[], "천천히 보세요":[], "잘 보세요":[], "하늘을 보세요":[], "다시 보세요":[]}
     fail=0
-    for s,exp in tests.items():
+    for s,exp in _BOSEYO_TESTS.items():
         got=boseyo_violations(s); ok=got==exp; fail+=0 if ok else 1
         print(("OK " if ok else "XX "),repr(s),"->",got)
     print("test failures:",fail)
-    return int(bool(problems or fail))
+    total = len(problems) + fail
+    print("RESULT:","PASS" if not total else f"FAIL-{total}")
+    return int(bool(total))
 
 
 if __name__ == "__main__":
